@@ -105,7 +105,10 @@ export function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const [isNameModalOpen, setIsNameModalOpen] = useState(false);
-  const [nameModalIntent, setNameModalIntent] = useState<'edit' | 'identify'>('edit');
+  const [nameModalIntent, setNameModalIntent] = useState<
+    'edit' | 'identify' | 'create-event'
+  >('edit');
+  const [openCreateTrigger, setOpenCreateTrigger] = useState(0);
   const [isJoiningName, setIsJoiningName] = useState(false);
   const [nameModalError, setNameModalError] = useState<string | null>(null);
 
@@ -364,6 +367,13 @@ export function App() {
       setIsNameModalOpen(false);
       return;
     }
+    if (nameModalIntent === 'create-event') {
+      setCurrentParticipantId(participant.id);
+      setSavedParticipantId(participant.id);
+      setIsNameModalOpen(false);
+      setOpenCreateTrigger((prev) => prev + 1);
+      return;
+    }
     enterEditModeAs(participant);
   };
 
@@ -448,7 +458,7 @@ export function App() {
   };
 
   const handleCreateEvent = async (title: string) => {
-    const created = await createEvent(title);
+    const created = await createEvent(title, currentParticipant);
     setEvents((prev) => [...prev, created]);
     setActiveEventId(created.id);
     setAvailabilities([]);
@@ -670,8 +680,16 @@ export function App() {
         <EventHeader
           events={events}
           activeEvent={activeEvent}
+          participantsById={participantsById}
+          currentParticipant={currentParticipant}
+          openCreateTrigger={openCreateTrigger}
           disabled={mode === 'edit'}
           onSelectEvent={handleSelectEvent}
+          onRequestIdentifyForCreate={() => {
+            setNameModalError(null);
+            setNameModalIntent('create-event');
+            setIsNameModalOpen(true);
+          }}
           onCreateEvent={handleCreateEvent}
           onRenameEvent={handleRenameEvent}
           onDeleteEvent={handleDeleteEvent}

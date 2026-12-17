@@ -11,6 +11,8 @@ create table if not exists public.participants (
 create table if not exists public.events (
   id uuid primary key default gen_random_uuid(),
   title text not null check (char_length(trim(title)) between 1 and 60),
+  created_by_participant_id uuid references public.participants(id) on delete set null,
+  created_by_name text,
   created_at timestamptz not null default now()
 );
 
