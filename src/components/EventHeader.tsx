@@ -1,22 +1,48 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { HangoutEvent } from '../types';
+import { getAvatarTone, getInitial } from '../lib/avatars';
+import type { HangoutEvent, Participant } from '../types';
 
 interface EventHeaderProps {
   events: HangoutEvent[];
   activeEvent: HangoutEvent | null;
+  participantsById: Map<string, Participant>;
+  currentParticipant: Participant | null;
+  openCreateTrigger: number;
   disabled: boolean;
   onSelectEvent: (eventId: string) => void;
+  onRequestIdentifyForCreate: () => void;
   onCreateEvent: (title: string) => Promise<void>;
   onRenameEvent: (eventId: string, title: string) => Promise<void>;
   onDeleteEvent: (eventId: string) => Promise<void>;
 }
 
+function resolveAuthor(
+  evt: HangoutEvent,
+  participantsById: Map<string, Participant>,
+): { id: string; name: string } | null {
+  if (evt.createdByParticipantId) {
+    const live = participantsById.get(evt.createdByParticipantId);
+    if (live) return { id: live.id, name: live.name };
+  }
+  if (evt.createdByName) {
+    return {
+      id: evt.createdByParticipantId ?? evt.createdByName,
+      name: evt.createdByName,
+    };
+  }
+  return null;
+}
+
 export function EventHeader({
   events,
   activeEvent,
+  participantsById,
+  currentParticipant,
+  openCreateTrigger,
   disabled,
   onSelectEvent,
+  onRequestIdentifyForCreate,
   onCreateEvent,
   onRenameEvent,
   onDeleteEvent,
@@ -33,6 +59,15 @@ export function EventHeader({
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (openCreateTrigger > 0 && !disabled) {
+      setIsRenaming(false);
+      setConfirmingDelete(false);
+      setLocalError(null);
+      setIsCreating(true);
+    }
+  }, [openCreateTrigger, disabled]);
+
+  useEffect(() => {
     if (isCreating) {
       requestAnimationFrame(() => createInputRef.current?.focus());
     }
@@ -47,7 +82,6 @@ export function EventHeader({
     }
   }, [isRenaming]);
 
-  // Reset inline states when switching events or entering edit mode
   useEffect(() => {
     setIsRenaming(false);
     setConfirmingDelete(false);
@@ -71,6 +105,17 @@ export function EventHeader({
     } finally {
       setIsBusy(false);
     }
+  };
+
+  const handleStartCreateClick = () => {
+    setIsRenaming(false);
+    setConfirmingDelete(false);
+    setLocalError(null);
+    if (!currentParticipant) {
+      onRequestIdentifyForCreate();
+      return;
+    }
+    setIsCreating(true);
   };
 
   const handleStartRename = () => {
@@ -123,25 +168,45 @@ export function EventHeader({
     }
   };
 
+  const activeAuthor = activeEvent
+    ? resolveAuthor(activeEvent, participantsById)
+    : null;
+
   return (
     <section className="mb-3.5 space-y-2.5" aria-label="Event selector and title">
       {/* Event Switcher Pills */}
       <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
         {events.map((item) => {
           const isActive = item.id === activeEvent?.id;
+          const author = resolveAuthor(item, participantsById);
           return (
             <button
               key={item.id}
               type="button"
               disabled={disabled || isBusy}
               onClick={() => onSelectEvent(item.id)}
-              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
+              title={author ? `${item.title} · Created by ${author.name}` : item.title}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full py-1 text-xs font-medium transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
+                author ? 'pl-1.5 pr-3' : 'px-3'
+              } ${
                 isActive
                   ? 'bg-violet-600 text-white shadow-[0_2px_6px_rgba(109,40,217,0.32)]'
                   : 'border border-violet-200/80 bg-white text-slate-600 shadow-[0_1px_2px_rgba(46,16,101,0.04)] hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-900'
               }`}
             >
-              {item.title}
+              {author && (
+                <span
+                  aria-hidden="true"
+                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-semibold leading-none ${
+                    isActive
+                      ? 'bg-white/20 text-white ring-1 ring-white/35'
+                      : getAvatarTone(author.id).badgeClass
+                  }`}
+                >
+                  {getInitial(author.name)}
+                </span>
+              )}
+              <span>{item.title}</span>
             </button>
           );
         })}
@@ -195,12 +260,7 @@ export function EventHeader({
           <button
             type="button"
             disabled={disabled || isBusy}
-            onClick={() => {
-              setIsRenaming(false);
-              setConfirmingDelete(false);
-              setLocalError(null);
-              setIsCreating(true);
-            }}
+            onClick={handleStartCreateClick}
             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-violet-300 bg-violet-50/50 px-3 py-1 text-xs font-medium text-violet-700 transition-colors hover:border-violet-400 hover:bg-violet-100/70 hover:text-violet-900 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -209,9 +269,9 @@ export function EventHeader({
         )}
       </div>
 
-      {/* Active Event Title Bar */}
+      {/* Active Event Title + Author Attribution */}
       {activeEvent && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
           {isRenaming ? (
             <form
               onSubmit={handleRenameSubmit}
@@ -255,57 +315,77 @@ export function EventHeader({
               </button>
             </form>
           ) : (
-            <div className="flex min-w-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={handleStartRename}
-                title={disabled ? undefined : 'Click to rename event'}
-                className="group flex min-w-0 items-center gap-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-violet-600 disabled:cursor-default"
-              >
-                <h2 className="truncate text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
-                  {activeEvent.title}
-                </h2>
-                {!disabled && (
-                  <span className="rounded-md p-1 text-slate-400 transition-colors group-hover:bg-violet-100/70 group-hover:text-violet-700">
-                    <Pencil className="h-3.5 w-3.5" />
-                  </span>
-                )}
-              </button>
-
-              {!disabled && events.length > 1 && (
-                <div className="ml-1 flex items-center">
-                  {confirmingDelete ? (
-                    <div className="flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs">
-                      <span className="font-medium text-rose-700">Delete?</span>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={handleConfirmDelete}
-                        className="rounded px-1.5 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
-                      >
-                        Yes
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setConfirmingDelete(false)}
-                        className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-white"
-                      >
-                        No
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingDelete(true)}
-                      aria-label={`Delete ${activeEvent.title}`}
-                      className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 active:scale-95"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={handleStartRename}
+                  title={disabled ? undefined : 'Click to rename event'}
+                  className="group flex min-w-0 items-center gap-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-violet-600 disabled:cursor-default"
+                >
+                  <h2 className="truncate text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
+                    {activeEvent.title}
+                  </h2>
+                  {!disabled && (
+                    <span className="rounded-md p-1 text-slate-400 transition-colors group-hover:bg-violet-100/70 group-hover:text-violet-700">
+                      <Pencil className="h-3.5 w-3.5" />
+                    </span>
                   )}
-                </div>
+                </button>
+
+                {!disabled && events.length > 1 && (
+                  <div className="ml-0.5 flex items-center">
+                    {confirmingDelete ? (
+                      <div className="flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs">
+                        <span className="font-medium text-rose-700">Delete?</span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={handleConfirmDelete}
+                          className="rounded px-1.5 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmingDelete(false)}
+                          className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-white"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingDelete(true)}
+                        aria-label={`Delete ${activeEvent.title}`}
+                        className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 active:scale-95"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {activeAuthor && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/85 py-0.5 pl-1.5 pr-2.5 text-xs text-slate-500 ring-1 ring-violet-200/75">
+                  <span
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold leading-none ${
+                      getAvatarTone(activeAuthor.id).badgeClass
+                    }`}
+                  >
+                    {getInitial(activeAuthor.name)}
+                  </span>
+                  <span>
+                    Created by{' '}
+                    <span className="font-medium text-slate-800">
+                      {activeAuthor.name}
+                    </span>
+                  </span>
+                </span>
               )}
             </div>
           )}

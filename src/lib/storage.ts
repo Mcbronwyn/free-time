@@ -13,7 +13,7 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-const supabase: SupabaseClient | null = isSupabaseConfigured
+export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
 
@@ -41,15 +41,31 @@ function readLocalDb(): LocalDatabase {
     const raw = window.localStorage.getItem(LOCAL_DATA_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+      const participants = Array.isArray(parsed.participants)
+        ? parsed.participants
+        : [];
+      const fallbackAuthor = participants[0] ?? null;
+      const events: HangoutEvent[] = Array.isArray(parsed.events)
+        ? parsed.events.map((evt) => ({
+            id: evt.id,
+            title: evt.title,
+            createdByParticipantId:
+              evt.createdByParticipantId ?? fallbackAuthor?.id ?? null,
+            createdByName: evt.createdByName ?? fallbackAuthor?.name ?? null,
+            createdAt: evt.createdAt,
+          }))
+        : [];
       const db: LocalDatabase = {
-        participants: Array.isArray(parsed.participants) ? parsed.participants : [],
-        events: Array.isArray(parsed.events) ? parsed.events : [],
+        participants,
+        events,
         availabilities: Array.isArray(parsed.availabilities) ? parsed.availabilities : [],
       };
       if (db.events.length === 0) {
         db.events.push({
           id: generateLocalId('evt'),
           title: DEFAULT_EVENT_TITLE,
+          createdByParticipantId: fallbackAuthor?.id ?? null,
+          createdByName: fallbackAuthor?.name ?? null,
           createdAt: new Date().toISOString(),
         });
         writeLocalDb(db);
@@ -62,6 +78,8 @@ function readLocalDb(): LocalDatabase {
     const defaultEvent: HangoutEvent = {
       id: generateLocalId('evt'),
       title: DEFAULT_EVENT_TITLE,
+      createdByParticipantId: null,
+      createdByName: null,
       createdAt: new Date().toISOString(),
     };
     if (legacyRaw) {
@@ -69,8 +87,15 @@ function readLocalDb(): LocalDatabase {
         participants?: Participant[];
         availabilities?: Array<{ participantId: string; dayDate: string; hour: number }>;
       };
+      const legacyParticipants = Array.isArray(legacy.participants)
+        ? legacy.participants
+        : [];
+      if (legacyParticipants[0]) {
+        defaultEvent.createdByParticipantId = legacyParticipants[0].id;
+        defaultEvent.createdByName = legacyParticipants[0].name;
+      }
       const migrated: LocalDatabase = {
-        participants: Array.isArray(legacy.participants) ? legacy.participants : [],
+        participants: legacyParticipants,
         events: [defaultEvent],
         availabilities: Array.isArray(legacy.availabilities)
           ? legacy.availabilities.map((slot) => ({
@@ -99,6 +124,8 @@ function readLocalDb(): LocalDatabase {
         {
           id: 'local-default-event',
           title: DEFAULT_EVENT_TITLE,
+          createdByParticipantId: null,
+          createdByName: null,
           createdAt: new Date().toISOString(),
         },
       ],
@@ -139,24 +166,29 @@ export async function listEvents(): Promise<HangoutEvent[]> {
 
   const { data, error } = await supabase
     .from('events')
-    .select('id, title, created_at')
+    .select('id, title, created_by_participant_id, created_by_name, created_at')
     .order('created_at', { ascending: true });
 
   if (error) throw error;
 
   if (!data || data.length === 0) {
-    const created = await createEvent(DEFAULT_EVENT_TITLE);
+    const created = await createEvent(DEFAULT_EVENT_TITLE, null);
     return [created];
   }
 
   return data.map((row) => ({
     id: row.id as string,
     title: row.title as string,
+    createdByParticipantId: (row.created_by_participant_id as string | null) ?? null,
+    createdByName: (row.created_by_name as string | null) ?? null,
     createdAt: row.created_at as string,
   }));
 }
 
-export async function createEvent(rawTitle: string): Promise<HangoutEvent> {
+export async function createEvent(
+  rawTitle: string,
+  author: Participant | null = null,
+): Promise<HangoutEvent> {
   const cleaned = rawTitle.trim().replace(/\s+/g, ' ');
   if (!cleaned) {
     throw new Error('Please enter an event title.');
@@ -170,6 +202,8 @@ export async function createEvent(rawTitle: string): Promise<HangoutEvent> {
     const created: HangoutEvent = {
       id: generateLocalId('evt'),
       title: cleaned,
+      createdByParticipantId: author?.id ?? null,
+      createdByName: author?.name ?? null,
       createdAt: new Date().toISOString(),
     };
     db.events.push(created);
@@ -179,14 +213,20 @@ export async function createEvent(rawTitle: string): Promise<HangoutEvent> {
 
   const { data, error } = await supabase
     .from('events')
-    .insert({ title: cleaned })
-    .select('id, title, created_at')
+    .insert({
+      title: cleaned,
+      created_by_participant_id: author?.id ?? null,
+      created_by_name: author?.name ?? null,
+    })
+    .select('id, title, created_by_participant_id, created_by_name, created_at')
     .single();
 
   if (error) throw error;
   return {
     id: data.id as string,
     title: data.title as string,
+    createdByParticipantId: (data.created_by_participant_id as string | null) ?? null,
+    createdByName: (data.created_by_name as string | null) ?? null,
     createdAt: data.created_at as string,
   };
 }
@@ -216,13 +256,15 @@ export async function renameEvent(
     .from('events')
     .update({ title: cleaned })
     .eq('id', eventId)
-    .select('id, title, created_at')
+    .select('id, title, created_by_participant_id, created_by_name, created_at')
     .single();
 
   if (error) throw error;
   return {
     id: data.id as string,
     title: data.title as string,
+    createdByParticipantId: (data.created_by_participant_id as string | null) ?? null,
+    createdByName: (data.created_by_name as string | null) ?? null,
     createdAt: data.created_at as string,
   };
 }

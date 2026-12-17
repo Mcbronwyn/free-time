@@ -6,6 +6,8 @@ export interface Participant {
 export interface HangoutEvent {
   id: string;
   title: string;
+  createdByParticipantId: string | null;
+  createdByName: string | null;
   createdAt: string;
 }
 

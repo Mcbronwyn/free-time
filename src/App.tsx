@@ -26,6 +26,11 @@ import {
   isSameWeek,
 } from './lib/dates';
 import {
+  joinOnlinePresence,
+  type OnlinePresenceState,
+  type PresenceController,
+} from './lib/presence';
+import {
   createEvent,
   deleteEvent,
   findOrCreateParticipant,
@@ -100,11 +105,24 @@ export function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const [isNameModalOpen, setIsNameModalOpen] = useState(false);
+  const [nameModalIntent, setNameModalIntent] = useState<
+    'edit' | 'identify' | 'create-event'
+  >('edit');
+  const [openCreateTrigger, setOpenCreateTrigger] = useState(0);
   const [isJoiningName, setIsJoiningName] = useState(false);
   const [nameModalError, setNameModalError] = useState<string | null>(null);
 
+  const [onlinePresence, setOnlinePresence] = useState<OnlinePresenceState>({
+    namedFriends: [],
+    anonymousCount: 0,
+    totalOnline: 0,
+    isConnected: false,
+  });
+
   const [hoveredSlotKey, setHoveredSlotKey] = useState<SlotKey | null>(null);
   const [pinnedSlotKey, setPinnedSlotKey] = useState<SlotKey | null>(null);
+
+  const presenceRef = useRef<PresenceController | null>(null);
 
   const weekDays = useMemo(() => getWeekDays(weekStart), [weekStart]);
   const startDate = weekDays[0].dateKey;
@@ -231,6 +249,32 @@ export function App() {
     });
   }, [refreshAll]);
 
+  // Join live online presence once on mount
+  useEffect(() => {
+    const controller = joinOnlinePresence(
+      {
+        participantId: null,
+        name: null,
+        isEditing: false,
+      },
+      setOnlinePresence,
+    );
+    presenceRef.current = controller;
+    return () => {
+      controller.leave();
+      presenceRef.current = null;
+    };
+  }, []);
+
+  // Keep presence payload synced with active participant & editing mode
+  useEffect(() => {
+    presenceRef.current?.update({
+      participantId: currentParticipant?.id ?? null,
+      name: currentParticipant?.name ?? null,
+      isEditing: mode === 'edit',
+    });
+  }, [currentParticipant?.id, currentParticipant?.name, mode]);
+
   useEffect(() => {
     if (!pinnedSlotKey) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -316,12 +360,30 @@ export function App() {
     setIsNameModalOpen(false);
   };
 
+  const handleSelectParticipantFromModal = (participant: Participant) => {
+    if (nameModalIntent === 'identify') {
+      setCurrentParticipantId(participant.id);
+      setSavedParticipantId(participant.id);
+      setIsNameModalOpen(false);
+      return;
+    }
+    if (nameModalIntent === 'create-event') {
+      setCurrentParticipantId(participant.id);
+      setSavedParticipantId(participant.id);
+      setIsNameModalOpen(false);
+      setOpenCreateTrigger((prev) => prev + 1);
+      return;
+    }
+    enterEditModeAs(participant);
+  };
+
   const handleEditButtonClick = () => {
     if (!resolvedEventId) return;
     setNameModalError(null);
     if (currentParticipant) {
       enterEditModeAs(currentParticipant);
     } else {
+      setNameModalIntent('edit');
       setIsNameModalOpen(true);
     }
   };
@@ -335,7 +397,7 @@ export function App() {
         if (prev.some((p) => p.id === participant.id)) return prev;
         return [...prev, participant].sort((a, b) => a.name.localeCompare(b.name));
       });
-      enterEditModeAs(participant);
+      handleSelectParticipantFromModal(participant);
     } catch (error) {
       setNameModalError(
         error instanceof Error ? error.message : 'Could not save your name.',
@@ -396,7 +458,7 @@ export function App() {
   };
 
   const handleCreateEvent = async (title: string) => {
-    const created = await createEvent(title);
+    const created = await createEvent(title, currentParticipant);
     setEvents((prev) => [...prev, created]);
     setActiveEventId(created.id);
     setAvailabilities([]);
@@ -452,14 +514,46 @@ export function App() {
       {/* Slim Top Navigation Bar */}
       <header className="sticky top-0 z-40 border-b border-violet-200/70 bg-white/90 shadow-[0_1px_3px_rgba(46,16,101,0.05)] backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
-          {/* Brand */}
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-600 text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)]">
-              <Calendar className="h-4 w-4" />
-            </span>
-            <h1 className="text-base font-semibold tracking-tight text-slate-900">
-              Free Time
-            </h1>
+          {/* Brand + Live Online Pill */}
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-600 text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)]">
+                <Calendar className="h-4 w-4" />
+              </span>
+              <h1 className="text-base font-semibold tracking-tight text-slate-900">
+                Free Time
+              </h1>
+            </div>
+
+            {onlinePresence.totalOnline > 0 && (
+              <div
+                title={
+                  onlinePresence.namedFriends.length > 0
+                    ? `Online: ${onlinePresence.namedFriends.map((f) => f.name).join(', ')}${onlinePresence.anonymousCount > 0 ? ` + ${onlinePresence.anonymousCount} guest${onlinePresence.anonymousCount > 1 ? 's' : ''}` : ''}`
+                    : `${onlinePresence.totalOnline} online`
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-2.5 py-0.5 text-xs font-medium text-emerald-900"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20" />
+                {onlinePresence.namedFriends.length > 0 && (
+                  <span className="hidden items-center -space-x-1 sm:flex">
+                    {onlinePresence.namedFriends.slice(0, 3).map((friend) => (
+                      <span
+                        key={friend.participantId}
+                        className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-semibold leading-none ring-1 ring-white ${
+                          getAvatarTone(friend.participantId).badgeClass
+                        }`}
+                      >
+                        {getInitial(friend.name)}
+                      </span>
+                    ))}
+                  </span>
+                )}
+                <span className="tabular-nums">
+                  {onlinePresence.totalOnline} online
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Week Switcher */}
@@ -553,6 +647,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setNameModalError(null);
+                    setNameModalIntent('edit');
                     setIsNameModalOpen(true);
                   }}
                   disabled={isSaving}
@@ -585,8 +680,16 @@ export function App() {
         <EventHeader
           events={events}
           activeEvent={activeEvent}
+          participantsById={participantsById}
+          currentParticipant={currentParticipant}
+          openCreateTrigger={openCreateTrigger}
           disabled={mode === 'edit'}
           onSelectEvent={handleSelectEvent}
+          onRequestIdentifyForCreate={() => {
+            setNameModalError(null);
+            setNameModalIntent('create-event');
+            setIsNameModalOpen(true);
+          }}
           onCreateEvent={handleCreateEvent}
           onRenameEvent={handleRenameEvent}
           onDeleteEvent={handleDeleteEvent}
@@ -649,12 +752,19 @@ export function App() {
             eventTitle={activeEvent?.title ?? 'this event'}
             inspectedInfo={inspectedInfo}
             friendsThisWeek={friendsThisWeek}
+            onlinePresence={onlinePresence}
             currentParticipant={currentParticipant}
             draftCount={draftSlots.size}
             isSaving={isSaving}
             onUnpinSlot={() => setPinnedSlotKey(null)}
             onSwitchParticipant={() => {
               setNameModalError(null);
+              setNameModalIntent('edit');
+              setIsNameModalOpen(true);
+            }}
+            onIdentifySelf={() => {
+              setNameModalError(null);
+              setNameModalIntent('identify');
               setIsNameModalOpen(true);
             }}
             onClearWeek={() => setDraftSlots(new Set())}
@@ -726,7 +836,7 @@ export function App() {
         currentParticipantId={currentParticipantId}
         isSubmitting={isJoiningName}
         error={nameModalError}
-        onSelectExisting={enterEditModeAs}
+        onSelectExisting={handleSelectParticipantFromModal}
         onSubmitName={handleSubmitNewName}
         onClose={() => setIsNameModalOpen(false)}
       />
