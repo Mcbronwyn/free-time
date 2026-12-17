@@ -3,7 +3,14 @@ export interface Participant {
   name: string;
 }
 
+export interface HangoutEvent {
+  id: string;
+  title: string;
+  createdAt: string;
+}
+
 export interface AvailabilitySlot {
+  eventId: string;
   participantId: string;
   dayDate: string; // YYYY-MM-DD (local calendar date)
   hour: number; // 8..23 (8:00 AM to 11:00 PM)

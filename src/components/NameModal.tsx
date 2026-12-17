@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
+import { getAvatarTone, getInitial } from '../lib/avatars';
 import type { Participant } from '../types';
 
 interface NameModalProps {
@@ -29,8 +30,6 @@ export function NameModal({
   useEffect(() => {
     if (isOpen) {
       setNameInput('');
-      // Focus on desktop; avoid forced keyboard pop on initial open if existing names exist?
-      // Focusing when list is empty feels natural everywhere.
       if (participants.length === 0) {
         requestAnimationFrame(() => inputRef.current?.focus());
       }
@@ -105,12 +104,12 @@ export function NameModal({
             autoComplete="given-name"
             enterKeyHint="done"
             disabled={isSubmitting}
-            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:bg-slate-50"
+            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/20 disabled:bg-slate-50"
           />
           <button
             type="submit"
             disabled={!nameInput.trim() || isSubmitting}
-            className="shrink-0 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-emerald-600/40"
+            className="shrink-0 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-violet-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-violet-600/40"
           >
             {isSubmitting ? 'Joining…' : 'Continue'}
           </button>
@@ -124,7 +123,7 @@ export function NameModal({
 
         {participants.length > 0 && (
           <div className="mt-5 border-t border-slate-100 pt-4">
-            <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+            <p className="text-xs font-medium text-slate-500">
               Or pick your name
             </p>
             <div className="mt-2.5 flex max-h-44 flex-wrap gap-2 overflow-y-auto overscroll-contain">
@@ -136,13 +135,20 @@ export function NameModal({
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => onSelectExisting(person)}
-                    className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition-all active:scale-95 disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-2 rounded-full border py-1 pl-1.5 pr-3 text-sm font-medium transition-all active:scale-95 disabled:opacity-50 ${
                       isCurrent
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-900'
+                        ? 'border-violet-600 bg-violet-50 text-violet-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-950'
                     }`}
                   >
-                    {person.name}
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold ${
+                        getAvatarTone(person.id).badgeClass
+                      }`}
+                    >
+                      {getInitial(person.name)}
+                    </span>
+                    <span>{person.name}</span>
                   </button>
                 );
               })}

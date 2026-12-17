@@ -3,6 +3,7 @@ import {
   makeSlotKey,
   parseSlotKey,
   type AvailabilitySlot,
+  type HangoutEvent,
   type Participant,
   type SlotKey,
 } from '../types';
@@ -16,25 +17,93 @@ const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
 
-const LOCAL_DATA_KEY = 'free-time:local-db:v1';
+const LOCAL_DATA_KEY = 'free-time:local-db:v2';
+const LEGACY_LOCAL_DATA_KEY = 'free-time:local-db:v1';
 const SAVED_USER_KEY = 'free-time:saved-participant-id';
+
+const DEFAULT_EVENT_TITLE = 'Weekend Hangout';
 
 interface LocalDatabase {
   participants: Participant[];
+  events: HangoutEvent[];
   availabilities: AvailabilitySlot[];
+}
+
+function generateLocalId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return crypto.randomUUID();
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function readLocalDb(): LocalDatabase {
   try {
     const raw = window.localStorage.getItem(LOCAL_DATA_KEY);
-    if (!raw) return { participants: [], availabilities: [] };
-    const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
-    return {
-      participants: Array.isArray(parsed.participants) ? parsed.participants : [],
-      availabilities: Array.isArray(parsed.availabilities) ? parsed.availabilities : [],
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+      const db: LocalDatabase = {
+        participants: Array.isArray(parsed.participants) ? parsed.participants : [],
+        events: Array.isArray(parsed.events) ? parsed.events : [],
+        availabilities: Array.isArray(parsed.availabilities) ? parsed.availabilities : [],
+      };
+      if (db.events.length === 0) {
+        db.events.push({
+          id: generateLocalId('evt'),
+          title: DEFAULT_EVENT_TITLE,
+          createdAt: new Date().toISOString(),
+        });
+        writeLocalDb(db);
+      }
+      return db;
+    }
+
+    // Migrate v1 local data if present
+    const legacyRaw = window.localStorage.getItem(LEGACY_LOCAL_DATA_KEY);
+    const defaultEvent: HangoutEvent = {
+      id: generateLocalId('evt'),
+      title: DEFAULT_EVENT_TITLE,
+      createdAt: new Date().toISOString(),
     };
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as {
+        participants?: Participant[];
+        availabilities?: Array<{ participantId: string; dayDate: string; hour: number }>;
+      };
+      const migrated: LocalDatabase = {
+        participants: Array.isArray(legacy.participants) ? legacy.participants : [],
+        events: [defaultEvent],
+        availabilities: Array.isArray(legacy.availabilities)
+          ? legacy.availabilities.map((slot) => ({
+              eventId: defaultEvent.id,
+              participantId: slot.participantId,
+              dayDate: slot.dayDate,
+              hour: slot.hour,
+            }))
+          : [],
+      };
+      writeLocalDb(migrated);
+      return migrated;
+    }
+
+    const fresh: LocalDatabase = {
+      participants: [],
+      events: [defaultEvent],
+      availabilities: [],
+    };
+    writeLocalDb(fresh);
+    return fresh;
   } catch {
-    return { participants: [], availabilities: [] };
+    return {
+      participants: [],
+      events: [
+        {
+          id: 'local-default-event',
+          title: DEFAULT_EVENT_TITLE,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      availabilities: [],
+    };
   }
 }
 
@@ -60,6 +129,115 @@ export function setSavedParticipantId(id: string | null): void {
   } catch {
     // Ignore storage errors (e.g., private browsing restrictions)
   }
+}
+
+export async function listEvents(): Promise<HangoutEvent[]> {
+  if (!supabase) {
+    const db = readLocalDb();
+    return [...db.events];
+  }
+
+  const { data, error } = await supabase
+    .from('events')
+    .select('id, title, created_at')
+    .order('created_at', { ascending: true });
+
+  if (error) throw error;
+
+  if (!data || data.length === 0) {
+    const created = await createEvent(DEFAULT_EVENT_TITLE);
+    return [created];
+  }
+
+  return data.map((row) => ({
+    id: row.id as string,
+    title: row.title as string,
+    createdAt: row.created_at as string,
+  }));
+}
+
+export async function createEvent(rawTitle: string): Promise<HangoutEvent> {
+  const cleaned = rawTitle.trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    throw new Error('Please enter an event title.');
+  }
+  if (cleaned.length > 60) {
+    throw new Error('Event title must be 60 characters or fewer.');
+  }
+
+  if (!supabase) {
+    const db = readLocalDb();
+    const created: HangoutEvent = {
+      id: generateLocalId('evt'),
+      title: cleaned,
+      createdAt: new Date().toISOString(),
+    };
+    db.events.push(created);
+    writeLocalDb(db);
+    return created;
+  }
+
+  const { data, error } = await supabase
+    .from('events')
+    .insert({ title: cleaned })
+    .select('id, title, created_at')
+    .single();
+
+  if (error) throw error;
+  return {
+    id: data.id as string,
+    title: data.title as string,
+    createdAt: data.created_at as string,
+  };
+}
+
+export async function renameEvent(
+  eventId: string,
+  rawTitle: string,
+): Promise<HangoutEvent> {
+  const cleaned = rawTitle.trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    throw new Error('Event title cannot be empty.');
+  }
+  if (cleaned.length > 60) {
+    throw new Error('Event title must be 60 characters or fewer.');
+  }
+
+  if (!supabase) {
+    const db = readLocalDb();
+    const target = db.events.find((evt) => evt.id === eventId);
+    if (!target) throw new Error('Event not found.');
+    target.title = cleaned;
+    writeLocalDb(db);
+    return { ...target };
+  }
+
+  const { data, error } = await supabase
+    .from('events')
+    .update({ title: cleaned })
+    .eq('id', eventId)
+    .select('id, title, created_at')
+    .single();
+
+  if (error) throw error;
+  return {
+    id: data.id as string,
+    title: data.title as string,
+    createdAt: data.created_at as string,
+  };
+}
+
+export async function deleteEvent(eventId: string): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    db.events = db.events.filter((evt) => evt.id !== eventId);
+    db.availabilities = db.availabilities.filter((slot) => slot.eventId !== eventId);
+    writeLocalDb(db);
+    return;
+  }
+
+  const { error } = await supabase.from('events').delete().eq('id', eventId);
+  if (error) throw error;
 }
 
 export async function listParticipants(): Promise<Participant[]> {
@@ -95,10 +273,7 @@ export async function findOrCreateParticipant(rawName: string): Promise<Particip
     if (existing) return existing;
 
     const created: Participant = {
-      id:
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      id: generateLocalId('user'),
       name: cleaned,
     };
     db.participants.push(created);
@@ -122,7 +297,6 @@ export async function findOrCreateParticipant(rawName: string): Promise<Particip
     .single();
 
   if (insertError) {
-    // Handle race condition if two devices insert the same name simultaneously
     if (insertError.code === '23505') {
       const { data: retry, error: retryError } = await supabase
         .from('participants')
@@ -139,24 +313,30 @@ export async function findOrCreateParticipant(rawName: string): Promise<Particip
 }
 
 export async function listWeekAvailability(
+  eventId: string,
   startDate: string,
   endDate: string,
 ): Promise<AvailabilitySlot[]> {
   if (!supabase) {
     const db = readLocalDb();
     return db.availabilities.filter(
-      (slot) => slot.dayDate >= startDate && slot.dayDate <= endDate,
+      (slot) =>
+        slot.eventId === eventId &&
+        slot.dayDate >= startDate &&
+        slot.dayDate <= endDate,
     );
   }
 
   const { data, error } = await supabase
-    .from('availabilities')
-    .select('participant_id, day_date, hour')
+    .from('event_availabilities')
+    .select('event_id, participant_id, day_date, hour')
+    .eq('event_id', eventId)
     .gte('day_date', startDate)
     .lte('day_date', endDate);
 
   if (error) throw error;
   return (data ?? []).map((row) => ({
+    eventId: row.event_id as string,
     participantId: row.participant_id as string,
     dayDate: row.day_date as string,
     hour: Number(row.hour),
@@ -164,6 +344,7 @@ export async function listWeekAvailability(
 }
 
 export async function saveParticipantWeekAvailability(
+  eventId: string,
   participantId: string,
   startDate: string,
   endDate: string,
@@ -181,23 +362,24 @@ export async function saveParticipantWeekAvailability(
     const db = readLocalDb();
     const kept = db.availabilities.filter(
       (slot) =>
+        slot.eventId !== eventId ||
         slot.participantId !== participantId ||
         slot.dayDate < startDate ||
         slot.dayDate > endDate,
     );
     const additions: AvailabilitySlot[] = Array.from(filteredNext).map((key) => {
       const { dayDate, hour } = parseSlotKey(key);
-      return { participantId, dayDate, hour };
+      return { eventId, participantId, dayDate, hour };
     });
     db.availabilities = [...kept, ...additions];
     writeLocalDb(db);
     return;
   }
 
-  // Fetch current week slots for this participant and apply minimal diff
   const { data: existingRows, error: fetchError } = await supabase
-    .from('availabilities')
+    .from('event_availabilities')
     .select('id, day_date, hour')
+    .eq('event_id', eventId)
     .eq('participant_id', participantId)
     .gte('day_date', startDate)
     .lte('day_date', endDate);
@@ -220,6 +402,7 @@ export async function saveParticipantWeekAvailability(
   }
 
   const rowsToInsert: Array<{
+    event_id: string;
     participant_id: string;
     day_date: string;
     hour: number;
@@ -228,6 +411,7 @@ export async function saveParticipantWeekAvailability(
     if (!existingByKey.has(key)) {
       const { dayDate, hour } = parseSlotKey(key);
       rowsToInsert.push({
+        event_id: eventId,
         participant_id: participantId,
         day_date: dayDate,
         hour,
@@ -237,7 +421,7 @@ export async function saveParticipantWeekAvailability(
 
   if (idsToDelete.length > 0) {
     const { error: deleteError } = await supabase
-      .from('availabilities')
+      .from('event_availabilities')
       .delete()
       .in('id', idsToDelete);
     if (deleteError) throw deleteError;
@@ -245,7 +429,7 @@ export async function saveParticipantWeekAvailability(
 
   if (rowsToInsert.length > 0) {
     const { error: insertError } = await supabase
-      .from('availabilities')
+      .from('event_availabilities')
       .insert(rowsToInsert);
     if (insertError) throw insertError;
   }
@@ -261,10 +445,15 @@ export function subscribeToChanges(onChange: () => void): () => void {
   }
 
   const channel = supabase
-    .channel('free-time-board')
+    .channel('free-time-board-v2')
     .on(
       'postgres_changes',
-      { event: '*', schema: 'public', table: 'availabilities' },
+      { event: '*', schema: 'public', table: 'events' },
+      () => onChange(),
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'event_availabilities' },
       () => onChange(),
     )
     .on(

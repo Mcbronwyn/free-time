@@ -8,75 +8,85 @@ create table if not exists public.participants (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.availabilities (
+create table if not exists public.events (
   id uuid primary key default gen_random_uuid(),
+  title text not null check (char_length(trim(title)) between 1 and 60),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.event_availabilities (
+  id uuid primary key default gen_random_uuid(),
+  event_id uuid not null references public.events(id) on delete cascade,
   participant_id uuid not null references public.participants(id) on delete cascade,
   day_date date not null,
   hour smallint not null check (hour >= 8 and hour <= 23),
   created_at timestamptz not null default now(),
-  unique (participant_id, day_date, hour)
+  unique (event_id, participant_id, day_date, hour)
 );
 
-create index if not exists idx_availabilities_day_date
-  on public.availabilities (day_date);
+create index if not exists idx_event_availabilities_event_date
+  on public.event_availabilities (event_id, day_date);
 
-create index if not exists idx_availabilities_participant_date
-  on public.availabilities (participant_id, day_date);
+create index if not exists idx_event_availabilities_participant
+  on public.event_availabilities (event_id, participant_id, day_date);
+
+-- Seed a starter event if empty.
+insert into public.events (title)
+select 'Weekend Hangout'
+where not exists (select 1 from public.events);
 
 -- Open RLS policies for a trusted no-login friend group board.
 alter table public.participants enable row level security;
-alter table public.availabilities enable row level security;
+alter table public.events enable row level security;
+alter table public.event_availabilities enable row level security;
 
-drop policy if exists "Allow public read participants" on public.participants;
 create policy "Allow public read participants"
   on public.participants for select
   to anon, authenticated
   using (true);
 
-drop policy if exists "Allow public insert participants" on public.participants;
 create policy "Allow public insert participants"
   on public.participants for insert
   to anon, authenticated
   with check (true);
 
-drop policy if exists "Allow public read availabilities" on public.availabilities;
-create policy "Allow public read availabilities"
-  on public.availabilities for select
+create policy "Allow public read events"
+  on public.events for select
   to anon, authenticated
   using (true);
 
-drop policy if exists "Allow public insert availabilities" on public.availabilities;
-create policy "Allow public insert availabilities"
-  on public.availabilities for insert
+create policy "Allow public insert events"
+  on public.events for insert
   to anon, authenticated
   with check (true);
 
-drop policy if exists "Allow public delete availabilities" on public.availabilities;
-create policy "Allow public delete availabilities"
-  on public.availabilities for delete
+create policy "Allow public update events"
+  on public.events for update
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+create policy "Allow public delete events"
+  on public.events for delete
+  to anon, authenticated
+  using (true);
+
+create policy "Allow public read event_availabilities"
+  on public.event_availabilities for select
+  to anon, authenticated
+  using (true);
+
+create policy "Allow public insert event_availabilities"
+  on public.event_availabilities for insert
+  to anon, authenticated
+  with check (true);
+
+create policy "Allow public delete event_availabilities"
+  on public.event_availabilities for delete
   to anon, authenticated
   using (true);
 
 -- Enable live sync across friends' devices.
-do $$
-begin
-  if not exists (
-    select 1
-    from pg_publication_tables
-    where pubname = 'supabase_realtime'
-      and schemaname = 'public'
-      and tablename = 'participants'
-  ) then
-    alter publication supabase_realtime add table public.participants;
-  end if;
-
-  if not exists (
-    select 1
-    from pg_publication_tables
-    where pubname = 'supabase_realtime'
-      and schemaname = 'public'
-      and tablename = 'availabilities'
-  ) then
-    alter publication supabase_realtime add table public.availabilities;
-  end if;
-end $$;
+alter publication supabase_realtime add table public.participants;
+alter publication supabase_realtime add table public.events;
+alter publication supabase_realtime add table public.event_availabilities;
