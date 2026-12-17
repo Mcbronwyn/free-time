@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +7,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { BrandMark } from './components/BrandMark';
 import { EventHeader } from './components/EventHeader';
 import { NameModal } from './components/NameModal';
 import {
@@ -517,9 +517,7 @@ export function App() {
           {/* Brand + Live Online Pill */}
           <div className="flex items-center gap-2.5">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-600 text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)]">
-                <Calendar className="h-4 w-4" />
-              </span>
+              <BrandMark variant="color" className="h-6 w-6 shrink-0" />
               <h1 className="text-base font-semibold tracking-tight text-slate-900">
                 Free Time
               </h1>
