@@ -1,0 +1,46 @@
+{
+  "brand": "Free Time",
+  "tagline": "Find the hour everyone is free.",
+  "brief": "A zero-login shared weekly schedule board where friends paint their free hours to instantly spot overlapping hangout times. Designed to feel friendly, effortless, crisp, playful, and social — the opposite of stiff corporate calendar tools.",
+  "adjectives": [
+    "friendly",
+    "effortless",
+    "crisp",
+    "playful",
+    "social"
+  ],
+  "criteria": "Success: unmistakable at 16 px (browser tab) and 28 px (app navbar), zero calendar or clock clichés, owns violet in a sea of blue scheduling apps, works cleanly in one colour and reversed white.",
+  "industry": "consumer-app",
+  "nav": [
+    "Weekend Hangout",
+    "Edit My Times",
+    "Share Link"
+  ],
+  "brand_color": "#7C3AED",
+  "greyscale": false,
+  "designer": "Free Time Brand Kit",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Friend Slot F",
+      "symbol": "../logo/free-time-symbol-color.svg",
+      "lockup": "../logo/free-time-horizontal-color.svg",
+      "symbol_on_tile": "../logo/free-time-symbol-white-thinned.svg",
+      "lockup_on_dark": "../logo/free-time-horizontal-on-dark.svg",
+      "tile_color": "#7C3AED",
+      "idea": "Two pill-rounded schedule blocks and a circular friend-avatar dot click together into a playful uppercase F.",
+      "rationale": [
+        "Directly unites Free Time's two signature UI forms: rounded time blocks and circular friend avatars",
+        "Only 3 geometric primitives (21 anchors) with generous 20-unit channels — razor-sharp down to 16 px",
+        "Hangout Violet (#7C3AED) owns purple in a blue-dominated scheduling category, paired with warm Friend Coral (#E8455A)",
+        "Dedicated thinned reversed cut counters irradiation on dark and violet app-icon tiles"
+      ]
+    }
+  ],
+  "recommendation": "Friend Slot F — approved final direction. Clean, playful, immediately tied to the Free Time name, and engineered for every screen size from 16 px browser tabs to social link cards.",
+  "next_steps": [
+    "Brand mark wired into navbar and index.html favicons/manifest",
+    "Keep master SVGs in brand/logo/ as the single source of truth",
+    "Run a trademark and reverse-image search before any public commercial launch"
+  ]
+}
