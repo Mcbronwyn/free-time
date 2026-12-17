@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -72,14 +72,24 @@ function writeEventIdToUrl(eventId: string | null): void {
 
 export function App() {
   const [weekStart, setWeekStart] = useState<Date>(() => getMondayOfWeek(new Date()));
+  const [weekTransition, setWeekTransition] = useState<{
+    id: number;
+    direction: 1 | -1 | 0;
+  }>({ id: 0, direction: 0 });
   const [events, setEvents] = useState<HangoutEvent[]>([]);
   const [activeEventId, setActiveEventId] = useState<string | null>(() =>
     readEventIdFromUrl(),
   );
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [availabilities, setAvailabilities] = useState<AvailabilitySlot[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const hasLoadedOnceRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const weekCacheRef = useRef<Map<string, AvailabilitySlot[]>>(new Map());
+  const weekLabelRef = useRef<HTMLSpanElement>(null);
+  const weekLabelAnimRef = useRef<Animation | null>(null);
 
   const [mode, setMode] = useState<'view' | 'edit'>('view');
   const [currentParticipantId, setCurrentParticipantId] = useState<string | null>(() =>
@@ -125,6 +135,7 @@ export function App() {
     : null;
 
   const refreshAll = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     try {
       const [fetchedEvents, fetchedParticipants] = await Promise.all([
         listEvents(),
@@ -140,6 +151,12 @@ export function App() {
         ? await listWeekAvailability(chosenEventId, startDate, endDate)
         : [];
 
+      if (seq !== requestSeqRef.current) return;
+
+      if (chosenEventId) {
+        weekCacheRef.current.set(`${chosenEventId}|${startDate}`, fetchedSlots);
+      }
+
       setEvents(fetchedEvents);
       setParticipants(fetchedParticipants);
       setAvailabilities(fetchedSlots);
@@ -148,20 +165,59 @@ export function App() {
       }
       setLoadError(null);
     } catch (error) {
+      if (seq !== requestSeqRef.current) return;
       const message =
         error instanceof Error ? error.message : 'Could not load schedule data.';
       setLoadError(message);
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
+      }
     }
   }, [activeEventId, startDate, endDate]);
 
   useEffect(() => {
-    setIsLoading(true);
     setHoveredSlotKey(null);
     setPinnedSlotKey(null);
+    const cacheKey = resolvedEventId ? `${resolvedEventId}|${startDate}` : null;
+    if (cacheKey && weekCacheRef.current.has(cacheKey)) {
+      setAvailabilities(weekCacheRef.current.get(cacheKey)!);
+    } else if (hasLoadedOnceRef.current) {
+      setAvailabilities([]);
+    }
     void refreshAll();
-  }, [refreshAll]);
+  }, [refreshAll, resolvedEventId, startDate]);
+
+  // Directional label glide in lockstep with the 7-day calendar pane
+  useLayoutEffect(() => {
+    if (weekTransition.id === 0 || weekTransition.direction === 0) return;
+    const node = weekLabelRef.current;
+    if (!node || typeof node.animate !== 'function') return;
+
+    weekLabelAnimRef.current?.cancel();
+
+    const prefersReducedMotion = window.matchMedia(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+
+    if (prefersReducedMotion) {
+      weekLabelAnimRef.current = node.animate(
+        [{ opacity: 0.45 }, { opacity: 1 }],
+        { duration: 150, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+      );
+      return;
+    }
+
+    const offsetPx = weekTransition.direction > 0 ? 12 : -12;
+    weekLabelAnimRef.current = node.animate(
+      [
+        { transform: `translateX(${offsetPx}px)`, opacity: 0.25 },
+        { transform: 'translateX(0px)', opacity: 1 },
+      ],
+      { duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+    );
+  }, [weekTransition]);
 
   useEffect(() => {
     if (resolvedEventId) {
@@ -186,11 +242,11 @@ export function App() {
 
   // Clear stale saved ID if participant no longer exists after load
   useEffect(() => {
-    if (!isLoading && currentParticipantId && !participantsById.has(currentParticipantId)) {
+    if (hasLoadedOnce && currentParticipantId && !participantsById.has(currentParticipantId)) {
       setCurrentParticipantId(null);
       setSavedParticipantId(null);
     }
-  }, [isLoading, currentParticipantId, participantsById]);
+  }, [hasLoadedOnce, currentParticipantId, participantsById]);
 
   const slotToParticipants = useMemo(() => {
     const map = new Map<SlotKey, Participant[]>();
@@ -362,12 +418,17 @@ export function App() {
 
   const handleChangeWeek = (deltaDays: number) => {
     if (mode === 'edit') return;
+    const direction: 1 | -1 = deltaDays >= 0 ? 1 : -1;
+    setWeekTransition((prev) => ({ id: prev.id + 1, direction }));
     setWeekStart((prev) => addDays(prev, deltaDays));
   };
 
   const handleGoToday = () => {
     if (mode === 'edit') return;
-    setWeekStart(getMondayOfWeek(new Date()));
+    const targetMonday = getMondayOfWeek(new Date());
+    const direction: 1 | -1 = targetMonday.getTime() >= weekStart.getTime() ? 1 : -1;
+    setWeekTransition((prev) => ({ id: prev.id + 1, direction }));
+    setWeekStart(targetMonday);
   };
 
   const inspectedSlotKey = hoveredSlotKey ?? pinnedSlotKey;
@@ -413,9 +474,14 @@ export function App() {
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="min-w-[144px] px-2 text-center text-sm font-medium tabular-nums text-slate-800">
-                {formatWeekRange(weekStart)}
-              </span>
+              <div className="min-w-[144px] overflow-hidden px-2 text-center">
+                <span
+                  ref={weekLabelRef}
+                  className="inline-block text-sm font-medium tabular-nums text-slate-800"
+                >
+                  {formatWeekRange(weekStart)}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => handleChangeWeek(7)}
@@ -445,7 +511,7 @@ export function App() {
                 type="button"
                 onClick={handleEditButtonClick}
                 disabled={!resolvedEventId}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-all hover:bg-violet-700 active:scale-[0.98] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-[background-color,transform] duration-150 hover:bg-violet-700 active:scale-[0.98] disabled:opacity-50"
               >
                 <Pencil className="h-3.5 w-3.5" />
                 <span>Edit My Times</span>
@@ -464,7 +530,7 @@ export function App() {
                   type="button"
                   onClick={handleSave}
                   disabled={isSaving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-all hover:bg-violet-700 active:scale-[0.98] disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-[background-color,transform] duration-150 hover:bg-violet-700 active:scale-[0.98] disabled:opacity-60"
                 >
                   <Check className="h-4 w-4" />
                   <span>{isSaving ? 'Saving…' : 'Done'}</span>
@@ -538,9 +604,11 @@ export function App() {
         {/* 72 / 28 Desktop Split: Compact Calendar Left + Minimal Info Sidebar Right */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_296px] lg:items-start lg:gap-5">
           <div className="min-w-0">
-            <div className={isLoading ? 'opacity-60 transition-opacity' : ''}>
+            <div className={!hasLoadedOnce ? 'opacity-60 transition-opacity' : ''}>
               <ScheduleGrid
                 weekDays={weekDays}
+                weekTransitionId={weekTransition.id}
+                weekDirection={weekTransition.direction}
                 mode={mode}
                 slotToParticipants={slotToParticipants}
                 totalActivePeople={totalActivePeople}
