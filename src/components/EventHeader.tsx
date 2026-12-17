@@ -135,10 +135,10 @@ export function EventHeader({
               type="button"
               disabled={disabled || isBusy}
               onClick={() => onSelectEvent(item.id)}
-              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
                 isActive
-                  ? 'bg-violet-600 text-white shadow-[0_1px_2px_rgba(109,40,217,0.28)]'
-                  : 'border border-slate-200 bg-white text-slate-600 hover:border-violet-300 hover:bg-violet-50/60 hover:text-violet-900'
+                  ? 'bg-violet-600 text-white shadow-[0_2px_6px_rgba(109,40,217,0.32)]'
+                  : 'border border-violet-200/80 bg-white text-slate-600 shadow-[0_1px_2px_rgba(46,16,101,0.04)] hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-900'
               }`}
             >
               {item.title}

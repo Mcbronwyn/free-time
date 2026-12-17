@@ -387,9 +387,9 @@ export function App() {
   }, [inspectedSlotKey, pinnedSlotKey, slotToParticipants, weekDays]);
 
   return (
-    <div className="app-shell flex flex-col bg-[#faf9fc] text-slate-900">
+    <div className="app-shell flex flex-col text-slate-900">
       {/* Slim Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-violet-200/70 bg-white/90 shadow-[0_1px_3px_rgba(46,16,101,0.05)] backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
           {/* Brand */}
           <div className="flex items-center gap-2">
@@ -515,7 +515,7 @@ export function App() {
       </header>
 
       {/* Main Content Workspace */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pb-24 pt-3.5 sm:px-6 lg:pb-8">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pb-24 pt-3 sm:px-6 lg:pb-6">
         <EventHeader
           events={events}
           activeEvent={activeEvent}
@@ -561,10 +561,9 @@ export function App() {
                 <span>Less</span>
                 <div className="flex items-center gap-1" aria-hidden="true">
                   <span className="h-3 w-3 rounded-sm border border-slate-200 bg-white" />
-                  <span className="h-3 w-3 rounded-sm bg-violet-50 ring-1 ring-inset ring-violet-200/70" />
-                  <span className="h-3 w-3 rounded-sm bg-violet-100" />
-                  <span className="h-3 w-3 rounded-sm bg-violet-200" />
-                  <span className="h-3 w-3 rounded-sm bg-violet-300" />
+                  <span className="h-3 w-3 rounded-sm border border-violet-200 bg-violet-100" />
+                  <span className="h-3 w-3 rounded-sm border border-violet-300 bg-violet-200" />
+                  <span className="h-3 w-3 rounded-sm border border-violet-400 bg-violet-300" />
                 </div>
                 <span>More free</span>
               </div>
@@ -597,7 +596,7 @@ export function App() {
 
       {/* Mobile / Tablet Bottom Inspector Card (hidden on desktop where RightSidebar shows details) */}
       {mode === 'view' && inspectedInfo && (
-        <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 lg:hidden">
+        <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 lg:hidden">
           <div className="pointer-events-auto flex w-full max-w-lg items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-lg shadow-slate-900/10 backdrop-blur-md">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">

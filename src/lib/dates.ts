@@ -111,3 +111,20 @@ export function formatHourRange(hour: number): string {
   };
   return `${formatDetailed(hour)} – ${formatDetailed(hour + 1)}`;
 }
+
+export function formatCompactRange(startHour: number, endHourExclusive: number): string {
+  const to12 = (h: number) => {
+    const normalized = h % 24;
+    const period = normalized < 12 ? 'AM' : 'PM';
+    const display = normalized % 12 === 0 ? 12 : normalized % 12;
+    return { display, period };
+  };
+
+  const start = to12(startHour);
+  const end = to12(endHourExclusive);
+
+  if (start.period === end.period) {
+    return `${start.display}–${end.display} ${end.period}`;
+  }
+  return `${start.display}${start.period.toLowerCase()}–${end.display}${end.period.toLowerCase()}`;
+}
