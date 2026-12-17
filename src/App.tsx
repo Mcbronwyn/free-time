@@ -1,0 +1,530 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Users,
+  X,
+} from 'lucide-react';
+import { NameModal } from './components/NameModal';
+import { ScheduleGrid } from './components/ScheduleGrid';
+import {
+  addDays,
+  formatHourRange,
+  formatWeekRange,
+  getMondayOfWeek,
+  getWeekDays,
+  isSameWeek,
+} from './lib/dates';
+import {
+  findOrCreateParticipant,
+  getSavedParticipantId,
+  isSupabaseConfigured,
+  listParticipants,
+  listWeekAvailability,
+  saveParticipantWeekAvailability,
+  setSavedParticipantId,
+  subscribeToChanges,
+} from './lib/storage';
+import {
+  makeSlotKey,
+  parseSlotKey,
+  type AvailabilitySlot,
+  type Participant,
+  type SlotKey,
+} from './types';
+
+export function App() {
+  const [weekStart, setWeekStart] = useState<Date>(() => getMondayOfWeek(new Date()));
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [availabilities, setAvailabilities] = useState<AvailabilitySlot[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [mode, setMode] = useState<'view' | 'edit'>('view');
+  const [currentParticipantId, setCurrentParticipantId] = useState<string | null>(() =>
+    getSavedParticipantId(),
+  );
+  const [draftSlots, setDraftSlots] = useState<Set<SlotKey>>(new Set());
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [isNameModalOpen, setIsNameModalOpen] = useState(false);
+  const [isJoiningName, setIsJoiningName] = useState(false);
+  const [nameModalError, setNameModalError] = useState<string | null>(null);
+
+  const [hoveredSlotKey, setHoveredSlotKey] = useState<SlotKey | null>(null);
+  const [pinnedSlotKey, setPinnedSlotKey] = useState<SlotKey | null>(null);
+
+  const weekDays = useMemo(() => getWeekDays(weekStart), [weekStart]);
+  const startDate = weekDays[0].dateKey;
+  const endDate = weekDays[6].dateKey;
+  const isCurrentWeek = isSameWeek(weekStart, new Date());
+
+  const participantsById = useMemo(() => {
+    const map = new Map<string, Participant>();
+    for (const person of participants) {
+      map.set(person.id, person);
+    }
+    return map;
+  }, [participants]);
+
+  const currentParticipant = currentParticipantId
+    ? participantsById.get(currentParticipantId) ?? null
+    : null;
+
+  const refreshData = useCallback(async () => {
+    try {
+      const [fetchedParticipants, fetchedSlots] = await Promise.all([
+        listParticipants(),
+        listWeekAvailability(startDate, endDate),
+      ]);
+      setParticipants(fetchedParticipants);
+      setAvailabilities(fetchedSlots);
+      setLoadError(null);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Could not load schedule data.';
+      setLoadError(message);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [startDate, endDate]);
+
+  useEffect(() => {
+    setIsLoading(true);
+    setHoveredSlotKey(null);
+    setPinnedSlotKey(null);
+    void refreshData();
+  }, [refreshData]);
+
+  useEffect(() => {
+    return subscribeToChanges(() => {
+      void refreshData();
+    });
+  }, [refreshData]);
+
+  useEffect(() => {
+    if (!pinnedSlotKey) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPinnedSlotKey(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pinnedSlotKey]);
+
+  // Clear stale saved ID if participant no longer exists after load
+  useEffect(() => {
+    if (!isLoading && currentParticipantId && !participantsById.has(currentParticipantId)) {
+      setCurrentParticipantId(null);
+      setSavedParticipantId(null);
+    }
+  }, [isLoading, currentParticipantId, participantsById]);
+
+  const slotToParticipants = useMemo(() => {
+    const map = new Map<SlotKey, Participant[]>();
+    for (const slot of availabilities) {
+      const person = participantsById.get(slot.participantId);
+      if (!person) continue;
+      const key = makeSlotKey(slot.dayDate, slot.hour);
+      const list = map.get(key);
+      if (list) {
+        list.push(person);
+      } else {
+        map.set(key, [person]);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return map;
+  }, [availabilities, participantsById]);
+
+  const totalActivePeople = useMemo(() => {
+    const unique = new Set<string>();
+    for (const slot of availabilities) {
+      if (participantsById.has(slot.participantId)) {
+        unique.add(slot.participantId);
+      }
+    }
+    return unique.size;
+  }, [availabilities, participantsById]);
+
+  const loadDraftForParticipant = useCallback(
+    (participantId: string) => {
+      const next = new Set<SlotKey>();
+      for (const slot of availabilities) {
+        if (slot.participantId === participantId) {
+          next.add(makeSlotKey(slot.dayDate, slot.hour));
+        }
+      }
+      setDraftSlots(next);
+    },
+    [availabilities],
+  );
+
+  // When switching weeks while in edit mode, reload this person's slots for the new week
+  useEffect(() => {
+    if (mode === 'edit' && currentParticipantId) {
+      loadDraftForParticipant(currentParticipantId);
+    }
+  }, [mode, currentParticipantId, loadDraftForParticipant]);
+
+  const enterEditModeAs = (participant: Participant) => {
+    setCurrentParticipantId(participant.id);
+    setSavedParticipantId(participant.id);
+    loadDraftForParticipant(participant.id);
+    setSaveError(null);
+    setPinnedSlotKey(null);
+    setHoveredSlotKey(null);
+    setMode('edit');
+    setIsNameModalOpen(false);
+  };
+
+  const handleEditButtonClick = () => {
+    setNameModalError(null);
+    if (currentParticipant) {
+      enterEditModeAs(currentParticipant);
+    } else {
+      setIsNameModalOpen(true);
+    }
+  };
+
+  const handleSubmitNewName = async (rawName: string) => {
+    setIsJoiningName(true);
+    setNameModalError(null);
+    try {
+      const participant = await findOrCreateParticipant(rawName);
+      setParticipants((prev) => {
+        if (prev.some((p) => p.id === participant.id)) return prev;
+        return [...prev, participant].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      enterEditModeAs(participant);
+    } catch (error) {
+      setNameModalError(
+        error instanceof Error ? error.message : 'Could not save your name.',
+      );
+    } finally {
+      setIsJoiningName(false);
+    }
+  };
+
+  const handleApplyDraftChange = useCallback(
+    (slotKeys: SlotKey[], action: 'add' | 'remove') => {
+      setDraftSlots((prev) => {
+        const next = new Set(prev);
+        for (const key of slotKeys) {
+          if (action === 'add') {
+            next.add(key);
+          } else {
+            next.delete(key);
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleSave = async () => {
+    if (!currentParticipant) return;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await saveParticipantWeekAvailability(
+        currentParticipant.id,
+        startDate,
+        endDate,
+        draftSlots,
+      );
+      await refreshData();
+      setMode('view');
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : 'Failed to save your times.',
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleCancelEdit = () => {
+    setSaveError(null);
+    setMode('view');
+  };
+
+  const handleChangeWeek = (deltaDays: number) => {
+    if (mode === 'edit') return;
+    setWeekStart((prev) => addDays(prev, deltaDays));
+  };
+
+  const handleGoToday = () => {
+    if (mode === 'edit') return;
+    setWeekStart(getMondayOfWeek(new Date()));
+  };
+
+  const inspectedSlotKey = hoveredSlotKey ?? pinnedSlotKey;
+
+  const inspectedInfo = useMemo(() => {
+    if (!inspectedSlotKey) return null;
+    const { dayDate, hour } = parseSlotKey(inspectedSlotKey);
+    const day = weekDays.find((d) => d.dateKey === dayDate);
+    if (!day) return null;
+    const people = slotToParticipants.get(inspectedSlotKey) ?? [];
+    return {
+      day,
+      hour,
+      people,
+      isPinned: pinnedSlotKey === inspectedSlotKey,
+    };
+  }, [inspectedSlotKey, pinnedSlotKey, slotToParticipants, weekDays]);
+
+  return (
+    <div className="app-shell flex flex-col bg-white text-slate-900">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          {/* Brand */}
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white">
+              <Calendar className="h-4 w-4" />
+            </span>
+            <h1 className="text-base font-semibold tracking-tight text-slate-900">
+              Free Time
+            </h1>
+          </div>
+
+          {/* Week Switcher */}
+          <div className="order-3 flex w-full items-center justify-between gap-2 sm:order-2 sm:w-auto sm:justify-center">
+            <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => handleChangeWeek(-7)}
+                disabled={mode === 'edit'}
+                aria-label="Previous week"
+                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-[148px] px-2 text-center text-sm font-medium tabular-nums text-slate-800">
+                {formatWeekRange(weekStart)}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleChangeWeek(7)}
+                disabled={mode === 'edit'}
+                aria-label="Next week"
+                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            {!isCurrentWeek && mode === 'view' && (
+              <button
+                type="button"
+                onClick={handleGoToday}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:scale-95"
+              >
+                This Week
+              </button>
+            )}
+          </div>
+
+          {/* Mode Actions */}
+          <div className="order-2 flex items-center gap-2 sm:order-3">
+            {mode === 'view' ? (
+              <button
+                type="button"
+                onClick={handleEditButtonClick}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-[0.98]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit My Times</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  disabled={isSaving}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={isSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-60"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{isSaving ? 'Saving…' : 'Done'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Contextual Sub-Bar in Edit Mode */}
+        {mode === 'edit' && currentParticipant && (
+          <div className="border-t border-emerald-100 bg-emerald-50/80">
+            <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
+              <div className="flex items-center gap-2 text-emerald-950">
+                <span>
+                  Editing as <strong className="font-semibold">{currentParticipant.name}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNameModalError(null);
+                    setIsNameModalOpen(true);
+                  }}
+                  disabled={isSaving}
+                  className="rounded-md bg-white/80 px-2 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-white active:scale-95"
+                >
+                  Switch
+                </button>
+              </div>
+              <div className="flex items-center gap-3 text-emerald-800">
+                <span className="hint-desktop">Click &amp; drag to paint your free hours</span>
+                <span className="hint-touch">Tap cells to toggle your free hours</span>
+                {draftSlots.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftSlots(new Set())}
+                    disabled={isSaving}
+                    className="font-medium text-emerald-700 underline underline-offset-2 hover:text-emerald-900"
+                  >
+                    Clear week
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 pb-24 pt-4 sm:px-6 sm:pb-12">
+        {(loadError || saveError) && (
+          <div
+            role="alert"
+            className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700"
+          >
+            {saveError ?? loadError}
+          </div>
+        )}
+
+        <div className={isLoading ? 'opacity-60 transition-opacity' : ''}>
+          <ScheduleGrid
+            weekDays={weekDays}
+            mode={mode}
+            slotToParticipants={slotToParticipants}
+            totalActivePeople={totalActivePeople}
+            draftSlots={draftSlots}
+            inspectedSlotKey={inspectedSlotKey}
+            pinnedSlotKey={pinnedSlotKey}
+            onHoverSlot={setHoveredSlotKey}
+            onPinSlot={(slotKey) => {
+              setPinnedSlotKey((prev) => (prev === slotKey ? null : slotKey));
+            }}
+            onApplyDraftChange={handleApplyDraftChange}
+          />
+        </div>
+
+        {/* Minimal Footer: Heatmap Scale + Storage Status */}
+        <footer className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <div className="flex items-center gap-2">
+            <span>Less</span>
+            <div className="flex items-center gap-1" aria-hidden="true">
+              <span className="h-3.5 w-3.5 rounded-sm border border-slate-200 bg-white" />
+              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-100" />
+              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-200" />
+              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-400" />
+              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-600" />
+            </div>
+            <span>More free</span>
+            {totalActivePeople > 0 && (
+              <span className="ml-1 text-slate-400">
+                · {totalActivePeople} {totalActivePeople === 1 ? 'person' : 'people'} responded
+              </span>
+            )}
+          </div>
+
+          {!isSupabaseConfigured && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+              Local mode · Add Supabase keys in .env to sync
+            </span>
+          )}
+        </footer>
+      </main>
+
+      {/* Anchored Slot Inspector (View Mode: hover on desktop, tap on mobile) */}
+      {mode === 'view' && inspectedInfo && (
+        <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 sm:pb-5">
+          <div className="pointer-events-auto flex w-full max-w-lg items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-lg shadow-slate-900/10 backdrop-blur-md">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-sm font-semibold text-slate-900">
+                  {inspectedInfo.day.dayShort}, {inspectedInfo.day.monthShort}{' '}
+                  {inspectedInfo.day.dayNum}
+                </span>
+                <span className="text-xs font-medium tabular-nums text-slate-500">
+                  {formatHourRange(inspectedInfo.hour)}
+                </span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {inspectedInfo.people.length === 0 ? (
+                  <span className="text-xs text-slate-400">No one free yet</span>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                      <Users className="h-3.5 w-3.5" />
+                      {inspectedInfo.people.length} free:
+                    </span>
+                    {inspectedInfo.people.map((person) => (
+                      <span
+                        key={person.id}
+                        className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-900 ring-1 ring-emerald-200/70"
+                      >
+                        {person.name}
+                      </span>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {inspectedInfo.isPinned && (
+              <button
+                type="button"
+                onClick={() => setPinnedSlotKey(null)}
+                aria-label="Close slot details"
+                className="shrink-0 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 active:scale-95"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Name Picker / Entry Modal */}
+      <NameModal
+        isOpen={isNameModalOpen}
+        participants={participants}
+        currentParticipantId={currentParticipantId}
+        isSubmitting={isJoiningName}
+        error={nameModalError}
+        onSelectExisting={enterEditModeAs}
+        onSubmitName={handleSubmitNewName}
+        onClose={() => setIsNameModalOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default App;
