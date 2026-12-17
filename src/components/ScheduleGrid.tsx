@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { getAvatarTone, getInitial } from '../lib/avatars';
 import { HOURS, formatHour } from '../lib/dates';
 import { makeSlotKey, type Participant, type SlotKey, type WeekDay } from '../types';
 
@@ -15,21 +16,21 @@ interface ScheduleGridProps {
   onApplyDraftChange: (slotKeys: SlotKey[], action: 'add' | 'remove') => void;
 }
 
-function getHeatmapCellStyle(count: number, maxDenominator: number): string {
+function getHeatmapBackground(count: number, maxDenominator: number): string {
   if (count === 0) {
-    return 'bg-white text-transparent hover:bg-slate-50';
+    return 'bg-white hover:bg-violet-50/40';
   }
   const ratio = count / Math.max(1, maxDenominator);
   if (ratio <= 0.25) {
-    return 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200/80';
+    return 'bg-violet-50 hover:bg-violet-100/80';
   }
   if (ratio <= 0.5) {
-    return 'bg-emerald-200 text-emerald-950 hover:bg-emerald-300/80';
+    return 'bg-violet-100/90 hover:bg-violet-200/70';
   }
   if (ratio <= 0.75) {
-    return 'bg-emerald-400 text-white hover:bg-emerald-500';
+    return 'bg-violet-200/80 hover:bg-violet-200';
   }
-  return 'bg-emerald-600 text-white hover:bg-emerald-700';
+  return 'bg-violet-300/75 hover:bg-violet-300/95';
 }
 
 export function ScheduleGrid({
@@ -56,7 +57,6 @@ export function ScheduleGrid({
     lastHourIndex: -1,
   });
 
-  // Track if a mouse pointerDown already handled the toggle so onClick doesn't double-toggle
   const handledByMouseDownRef = useRef(false);
 
   useEffect(() => {
@@ -79,7 +79,6 @@ export function ScheduleGrid({
   ) => {
     if (mode !== 'edit') return;
 
-    // Only start drag-painting for mouse primary button so touch scrolling is never hijacked.
     if (event.pointerType === 'mouse' && event.button === 0) {
       event.preventDefault();
       const action: 'add' | 'remove' = draftSlots.has(slotKey) ? 'remove' : 'add';
@@ -112,7 +111,6 @@ export function ScheduleGrid({
     const drag = dragStateRef.current;
     if (!drag.active || event.pointerType !== 'mouse') return;
 
-    // Interpolate vertical range when dragging quickly within the same day column
     if (drag.lastDayIndex === dayIndex && drag.lastHourIndex !== -1) {
       const minH = Math.min(drag.lastHourIndex, hourIndex);
       const maxH = Math.max(drag.lastHourIndex, hourIndex);
@@ -141,40 +139,39 @@ export function ScheduleGrid({
       return;
     }
 
-    // Touch tap or keyboard activation in Edit mode
     const action: 'add' | 'remove' = draftSlots.has(slotKey) ? 'remove' : 'add';
     onApplyDraftChange([slotKey], action);
   };
 
   return (
     <div
-      className="overflow-x-auto overscroll-x-contain rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+      className="overflow-x-auto overscroll-x-contain rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
       onPointerLeave={() => {
         if (mode === 'view') onHoverSlot(null);
       }}
     >
-      <div className="min-w-[540px]">
-        {/* Sticky Mon–Sun Column Header */}
-        <div className="grid grid-cols-[60px_repeat(7,minmax(0,1fr))] border-b border-slate-200 bg-slate-50/80">
-          <div className="sticky left-0 z-20 flex items-center justify-end border-r border-slate-200 bg-slate-50/95 px-2.5 py-2.5 text-[11px] font-medium text-slate-400 backdrop-blur-xs">
+      <div className="min-w-[520px]">
+        {/* Mon–Sun Column Header */}
+        <div className="grid grid-cols-[54px_repeat(7,minmax(0,1fr))] border-b border-slate-200 bg-violet-50/40">
+          <div className="sticky left-0 z-20 flex items-center justify-end border-r border-slate-200 bg-violet-50/90 px-2 py-2 text-[11px] font-medium text-slate-400 backdrop-blur-xs">
             Time
           </div>
           {weekDays.map((day) => (
             <div
               key={day.dateKey}
-              className="flex flex-col items-center justify-center border-r border-slate-200/70 py-2 last:border-r-0"
+              className="flex flex-col items-center justify-center border-r border-slate-200/60 py-1.5 last:border-r-0"
             >
               <span
-                className={`text-[11px] font-medium uppercase tracking-wide ${
-                  day.isToday ? 'text-emerald-700' : 'text-slate-500'
+                className={`text-[10px] font-semibold uppercase tracking-wider ${
+                  day.isToday ? 'text-violet-700' : 'text-slate-500'
                 }`}
               >
                 {day.dayShort}
               </span>
               <span
-                className={`mt-0.5 flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                className={`mt-0.5 flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
                   day.isToday
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-violet-600 text-white'
                     : 'text-slate-800'
                 }`}
               >
@@ -184,15 +181,15 @@ export function ScheduleGrid({
           ))}
         </div>
 
-        {/* 8 AM – 11 PM Rows */}
+        {/* 8 AM – 11 PM Rows (compact viewport-fit height) */}
         <div className="divide-y divide-slate-100">
           {HOURS.map((hour, hourIndex) => (
             <div
               key={hour}
-              className="grid grid-cols-[60px_repeat(7,minmax(0,1fr))]"
+              className="grid grid-cols-[54px_repeat(7,minmax(0,1fr))]"
             >
               {/* Sticky Left Time Axis */}
-              <div className="sticky left-0 z-10 flex items-center justify-end border-r border-slate-200 bg-white/95 px-2.5 text-[11px] font-medium tabular-nums text-slate-400 backdrop-blur-xs">
+              <div className="sticky left-0 z-10 flex items-center justify-end border-r border-slate-200 bg-white/95 px-2 text-[11px] font-medium tabular-nums text-slate-400 backdrop-blur-xs">
                 {formatHour(hour)}
               </div>
 
@@ -217,16 +214,16 @@ export function ScheduleGrid({
                         handleCellPointerEnter(event, dayIndex, hourIndex, slotKey)
                       }
                       onClick={() => handleCellClick(slotKey)}
-                      className={`grid-cell relative h-10 border-r border-slate-100 transition-colors duration-75 last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-emerald-600 sm:h-9 ${
+                      className={`grid-cell relative h-9 border-r border-slate-100 transition-colors duration-75 last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-violet-600 lg:h-8 ${
                         isSelected
-                          ? 'bg-emerald-500 text-white hover:bg-emerald-600 active:bg-emerald-600'
-                          : 'bg-white hover:bg-emerald-50/70 active:bg-emerald-100/70'
+                          ? 'bg-violet-600 text-white hover:bg-violet-700 active:bg-violet-700'
+                          : 'bg-white hover:bg-violet-50/70 active:bg-violet-100/80'
                       }`}
                     >
                       {!isSelected && count > 0 && (
                         <span
                           aria-hidden="true"
-                          className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-300"
+                          className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-violet-300"
                         />
                       )}
                     </button>
@@ -235,7 +232,10 @@ export function ScheduleGrid({
 
                 const isPinned = pinnedSlotKey === slotKey;
                 const isInspected = inspectedSlotKey === slotKey;
-                const heatClass = getHeatmapCellStyle(count, totalActivePeople);
+                const heatClass = getHeatmapBackground(count, totalActivePeople);
+                const maxVisibleAvatars = count > 3 ? 2 : 3;
+                const visiblePeople = people.slice(0, maxVisibleAvatars);
+                const overflowCount = count - visiblePeople.length;
 
                 return (
                   <button
@@ -246,15 +246,33 @@ export function ScheduleGrid({
                       handleCellPointerEnter(event, dayIndex, hourIndex, slotKey)
                     }
                     onClick={() => handleCellClick(slotKey)}
-                    className={`grid-cell relative flex h-10 items-center justify-center border-r border-slate-100 text-xs font-semibold tabular-nums transition-colors duration-100 last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-emerald-600 active:brightness-95 sm:h-9 ${heatClass} ${
+                    className={`grid-cell relative flex h-9 items-center justify-center border-r border-slate-100 px-1 transition-colors duration-100 last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-violet-600 active:brightness-95 lg:h-8 ${heatClass} ${
                       isPinned
-                        ? 'z-10 ring-2 ring-inset ring-slate-900'
+                        ? 'z-10 ring-2 ring-inset ring-violet-700'
                         : isInspected
-                          ? 'z-10 ring-1 ring-inset ring-slate-900/40'
+                          ? 'z-10 ring-1 ring-inset ring-violet-400'
                           : ''
                     }`}
                   >
-                    {count > 0 ? count : ''}
+                    {count > 0 && (
+                      <span className="flex items-center justify-center -space-x-1.5">
+                        {visiblePeople.map((person) => (
+                          <span
+                            key={person.id}
+                            className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold leading-none ring-1 ring-white ${
+                              getAvatarTone(person.id).badgeClass
+                            }`}
+                          >
+                            {getInitial(person.name)}
+                          </span>
+                        ))}
+                        {overflowCount > 0 && (
+                          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-violet-950 px-1 text-[9px] font-semibold leading-none text-white ring-1 ring-white tabular-nums">
+                            +{overflowCount}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </button>
                 );
               })}

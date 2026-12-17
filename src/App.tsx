@@ -8,8 +8,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { EventHeader } from './components/EventHeader';
 import { NameModal } from './components/NameModal';
+import {
+  RightSidebar,
+  type FriendSummary,
+  type InspectedSlotInfo,
+} from './components/RightSidebar';
 import { ScheduleGrid } from './components/ScheduleGrid';
+import { getAvatarTone, getInitial } from './lib/avatars';
 import {
   addDays,
   formatHourRange,
@@ -19,11 +26,15 @@ import {
   isSameWeek,
 } from './lib/dates';
 import {
+  createEvent,
+  deleteEvent,
   findOrCreateParticipant,
   getSavedParticipantId,
   isSupabaseConfigured,
+  listEvents,
   listParticipants,
   listWeekAvailability,
+  renameEvent,
   saveParticipantWeekAvailability,
   setSavedParticipantId,
   subscribeToChanges,
@@ -32,12 +43,39 @@ import {
   makeSlotKey,
   parseSlotKey,
   type AvailabilitySlot,
+  type HangoutEvent,
   type Participant,
   type SlotKey,
 } from './types';
 
+function readEventIdFromUrl(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get('event');
+  } catch {
+    return null;
+  }
+}
+
+function writeEventIdToUrl(eventId: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (eventId) {
+      url.searchParams.set('event', eventId);
+    } else {
+      url.searchParams.delete('event');
+    }
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
 export function App() {
   const [weekStart, setWeekStart] = useState<Date>(() => getMondayOfWeek(new Date()));
+  const [events, setEvents] = useState<HangoutEvent[]>([]);
+  const [activeEventId, setActiveEventId] = useState<string | null>(() =>
+    readEventIdFromUrl(),
+  );
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [availabilities, setAvailabilities] = useState<AvailabilitySlot[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -63,6 +101,17 @@ export function App() {
   const endDate = weekDays[6].dateKey;
   const isCurrentWeek = isSameWeek(weekStart, new Date());
 
+  const activeEvent = useMemo(() => {
+    if (events.length === 0) return null;
+    if (activeEventId) {
+      const found = events.find((evt) => evt.id === activeEventId);
+      if (found) return found;
+    }
+    return events[0];
+  }, [events, activeEventId]);
+
+  const resolvedEventId = activeEvent?.id ?? null;
+
   const participantsById = useMemo(() => {
     const map = new Map<string, Participant>();
     for (const person of participants) {
@@ -75,14 +124,28 @@ export function App() {
     ? participantsById.get(currentParticipantId) ?? null
     : null;
 
-  const refreshData = useCallback(async () => {
+  const refreshAll = useCallback(async () => {
     try {
-      const [fetchedParticipants, fetchedSlots] = await Promise.all([
+      const [fetchedEvents, fetchedParticipants] = await Promise.all([
+        listEvents(),
         listParticipants(),
-        listWeekAvailability(startDate, endDate),
       ]);
+
+      const chosenEventId =
+        activeEventId && fetchedEvents.some((evt) => evt.id === activeEventId)
+          ? activeEventId
+          : fetchedEvents[0]?.id ?? null;
+
+      const fetchedSlots = chosenEventId
+        ? await listWeekAvailability(chosenEventId, startDate, endDate)
+        : [];
+
+      setEvents(fetchedEvents);
       setParticipants(fetchedParticipants);
       setAvailabilities(fetchedSlots);
+      if (chosenEventId && chosenEventId !== activeEventId) {
+        setActiveEventId(chosenEventId);
+      }
       setLoadError(null);
     } catch (error) {
       const message =
@@ -91,20 +154,26 @@ export function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [startDate, endDate]);
+  }, [activeEventId, startDate, endDate]);
 
   useEffect(() => {
     setIsLoading(true);
     setHoveredSlotKey(null);
     setPinnedSlotKey(null);
-    void refreshData();
-  }, [refreshData]);
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (resolvedEventId) {
+      writeEventIdToUrl(resolvedEventId);
+    }
+  }, [resolvedEventId]);
 
   useEffect(() => {
     return subscribeToChanges(() => {
-      void refreshData();
+      void refreshAll();
     });
-  }, [refreshData]);
+  }, [refreshAll]);
 
   useEffect(() => {
     if (!pinnedSlotKey) return;
@@ -142,15 +211,24 @@ export function App() {
     return map;
   }, [availabilities, participantsById]);
 
-  const totalActivePeople = useMemo(() => {
-    const unique = new Set<string>();
+  const friendsThisWeek: FriendSummary[] = useMemo(() => {
+    const counts = new Map<string, number>();
     for (const slot of availabilities) {
-      if (participantsById.has(slot.participantId)) {
-        unique.add(slot.participantId);
+      if (!participantsById.has(slot.participantId)) continue;
+      counts.set(slot.participantId, (counts.get(slot.participantId) ?? 0) + 1);
+    }
+    const list: FriendSummary[] = [];
+    for (const [id, hoursCount] of counts.entries()) {
+      const participant = participantsById.get(id);
+      if (participant) {
+        list.push({ participant, hoursCount });
       }
     }
-    return unique.size;
+    list.sort((a, b) => a.participant.name.localeCompare(b.participant.name));
+    return list;
   }, [availabilities, participantsById]);
+
+  const totalActivePeople = friendsThisWeek.length;
 
   const loadDraftForParticipant = useCallback(
     (participantId: string) => {
@@ -165,7 +243,6 @@ export function App() {
     [availabilities],
   );
 
-  // When switching weeks while in edit mode, reload this person's slots for the new week
   useEffect(() => {
     if (mode === 'edit' && currentParticipantId) {
       loadDraftForParticipant(currentParticipantId);
@@ -184,6 +261,7 @@ export function App() {
   };
 
   const handleEditButtonClick = () => {
+    if (!resolvedEventId) return;
     setNameModalError(null);
     if (currentParticipant) {
       enterEditModeAs(currentParticipant);
@@ -229,17 +307,18 @@ export function App() {
   );
 
   const handleSave = async () => {
-    if (!currentParticipant) return;
+    if (!currentParticipant || !resolvedEventId) return;
     setIsSaving(true);
     setSaveError(null);
     try {
       await saveParticipantWeekAvailability(
+        resolvedEventId,
         currentParticipant.id,
         startDate,
         endDate,
         draftSlots,
       );
-      await refreshData();
+      await refreshAll();
       setMode('view');
     } catch (error) {
       setSaveError(
@@ -255,6 +334,32 @@ export function App() {
     setMode('view');
   };
 
+  const handleSelectEvent = (eventId: string) => {
+    if (mode === 'edit' || eventId === activeEventId) return;
+    setActiveEventId(eventId);
+  };
+
+  const handleCreateEvent = async (title: string) => {
+    const created = await createEvent(title);
+    setEvents((prev) => [...prev, created]);
+    setActiveEventId(created.id);
+    setAvailabilities([]);
+  };
+
+  const handleRenameEvent = async (eventId: string, title: string) => {
+    const updated = await renameEvent(eventId, title);
+    setEvents((prev) =>
+      prev.map((evt) => (evt.id === updated.id ? updated : evt)),
+    );
+  };
+
+  const handleDeleteEvent = async (eventId: string) => {
+    await deleteEvent(eventId);
+    const remaining = events.filter((evt) => evt.id !== eventId);
+    setEvents(remaining);
+    setActiveEventId(remaining[0]?.id ?? null);
+  };
+
   const handleChangeWeek = (deltaDays: number) => {
     if (mode === 'edit') return;
     setWeekStart((prev) => addDays(prev, deltaDays));
@@ -267,7 +372,7 @@ export function App() {
 
   const inspectedSlotKey = hoveredSlotKey ?? pinnedSlotKey;
 
-  const inspectedInfo = useMemo(() => {
+  const inspectedInfo: InspectedSlotInfo | null = useMemo(() => {
     if (!inspectedSlotKey) return null;
     const { dayDate, hour } = parseSlotKey(inspectedSlotKey);
     const day = weekDays.find((d) => d.dateKey === dayDate);
@@ -282,13 +387,13 @@ export function App() {
   }, [inspectedSlotKey, pinnedSlotKey, slotToParticipants, weekDays]);
 
   return (
-    <div className="app-shell flex flex-col bg-white text-slate-900">
-      {/* Top Bar */}
+    <div className="app-shell flex flex-col bg-[#faf9fc] text-slate-900">
+      {/* Slim Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
           {/* Brand */}
           <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-600 text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)]">
               <Calendar className="h-4 w-4" />
             </span>
             <h1 className="text-base font-semibold tracking-tight text-slate-900">
@@ -304,11 +409,11 @@ export function App() {
                 onClick={() => handleChangeWeek(-7)}
                 disabled={mode === 'edit'}
                 aria-label="Previous week"
-                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-violet-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="min-w-[148px] px-2 text-center text-sm font-medium tabular-nums text-slate-800">
+              <span className="min-w-[144px] px-2 text-center text-sm font-medium tabular-nums text-slate-800">
                 {formatWeekRange(weekStart)}
               </span>
               <button
@@ -316,7 +421,7 @@ export function App() {
                 onClick={() => handleChangeWeek(7)}
                 disabled={mode === 'edit'}
                 aria-label="Next week"
-                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-violet-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -326,7 +431,7 @@ export function App() {
               <button
                 type="button"
                 onClick={handleGoToday}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:scale-95"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-violet-200 hover:bg-violet-50/60 hover:text-violet-900 active:scale-95"
               >
                 This Week
               </button>
@@ -339,7 +444,8 @@ export function App() {
               <button
                 type="button"
                 onClick={handleEditButtonClick}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-[0.98]"
+                disabled={!resolvedEventId}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-all hover:bg-violet-700 active:scale-[0.98] disabled:opacity-50"
               >
                 <Pencil className="h-3.5 w-3.5" />
                 <span>Edit My Times</span>
@@ -350,7 +456,7 @@ export function App() {
                   type="button"
                   onClick={handleCancelEdit}
                   disabled={isSaving}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] disabled:opacity-50"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -358,7 +464,7 @@ export function App() {
                   type="button"
                   onClick={handleSave}
                   disabled={isSaving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(109,40,217,0.3)] transition-all hover:bg-violet-700 active:scale-[0.98] disabled:opacity-60"
                 >
                   <Check className="h-4 w-4" />
                   <span>{isSaving ? 'Saving…' : 'Done'}</span>
@@ -368,13 +474,14 @@ export function App() {
           </div>
         </div>
 
-        {/* Contextual Sub-Bar in Edit Mode */}
+        {/* Mobile/Tablet Contextual Edit Sub-Bar (desktop shows this in RightSidebar) */}
         {mode === 'edit' && currentParticipant && (
-          <div className="border-t border-emerald-100 bg-emerald-50/80">
-            <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
-              <div className="flex items-center gap-2 text-emerald-950">
+          <div className="border-t border-violet-100 bg-violet-50/85 lg:hidden">
+            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
+              <div className="flex items-center gap-2 text-violet-950">
                 <span>
-                  Editing as <strong className="font-semibold">{currentParticipant.name}</strong>
+                  Editing as{' '}
+                  <strong className="font-semibold">{currentParticipant.name}</strong>
                 </span>
                 <button
                   type="button"
@@ -383,20 +490,20 @@ export function App() {
                     setIsNameModalOpen(true);
                   }}
                   disabled={isSaving}
-                  className="rounded-md bg-white/80 px-2 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-white active:scale-95"
+                  className="rounded-md bg-white/85 px-2 py-0.5 font-medium text-violet-700 ring-1 ring-violet-200 transition-colors hover:bg-white active:scale-95"
                 >
                   Switch
                 </button>
               </div>
-              <div className="flex items-center gap-3 text-emerald-800">
-                <span className="hint-desktop">Click &amp; drag to paint your free hours</span>
-                <span className="hint-touch">Tap cells to toggle your free hours</span>
+              <div className="flex items-center gap-3 text-violet-800">
+                <span className="hint-desktop">Click &amp; drag to paint</span>
+                <span className="hint-touch">Tap cells to toggle</span>
                 {draftSlots.size > 0 && (
                   <button
                     type="button"
                     onClick={() => setDraftSlots(new Set())}
                     disabled={isSaving}
-                    className="font-medium text-emerald-700 underline underline-offset-2 hover:text-emerald-900"
+                    className="font-medium text-violet-700 underline underline-offset-2 hover:text-violet-950"
                   >
                     Clear week
                   </button>
@@ -407,8 +514,18 @@ export function App() {
         )}
       </header>
 
-      {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 pb-24 pt-4 sm:px-6 sm:pb-12">
+      {/* Main Content Workspace */}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pb-24 pt-3.5 sm:px-6 lg:pb-8">
+        <EventHeader
+          events={events}
+          activeEvent={activeEvent}
+          disabled={mode === 'edit'}
+          onSelectEvent={handleSelectEvent}
+          onCreateEvent={handleCreateEvent}
+          onRenameEvent={handleRenameEvent}
+          onDeleteEvent={handleDeleteEvent}
+        />
+
         {(loadError || saveError) && (
           <div
             role="alert"
@@ -418,53 +535,69 @@ export function App() {
           </div>
         )}
 
-        <div className={isLoading ? 'opacity-60 transition-opacity' : ''}>
-          <ScheduleGrid
-            weekDays={weekDays}
-            mode={mode}
-            slotToParticipants={slotToParticipants}
-            totalActivePeople={totalActivePeople}
-            draftSlots={draftSlots}
-            inspectedSlotKey={inspectedSlotKey}
-            pinnedSlotKey={pinnedSlotKey}
-            onHoverSlot={setHoveredSlotKey}
-            onPinSlot={(slotKey) => {
-              setPinnedSlotKey((prev) => (prev === slotKey ? null : slotKey));
-            }}
-            onApplyDraftChange={handleApplyDraftChange}
-          />
-        </div>
-
-        {/* Minimal Footer: Heatmap Scale + Storage Status */}
-        <footer className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-          <div className="flex items-center gap-2">
-            <span>Less</span>
-            <div className="flex items-center gap-1" aria-hidden="true">
-              <span className="h-3.5 w-3.5 rounded-sm border border-slate-200 bg-white" />
-              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-100" />
-              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-200" />
-              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-400" />
-              <span className="h-3.5 w-3.5 rounded-sm bg-emerald-600" />
+        {/* 72 / 28 Desktop Split: Compact Calendar Left + Minimal Info Sidebar Right */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_296px] lg:items-start lg:gap-5">
+          <div className="min-w-0">
+            <div className={isLoading ? 'opacity-60 transition-opacity' : ''}>
+              <ScheduleGrid
+                weekDays={weekDays}
+                mode={mode}
+                slotToParticipants={slotToParticipants}
+                totalActivePeople={totalActivePeople}
+                draftSlots={draftSlots}
+                inspectedSlotKey={inspectedSlotKey}
+                pinnedSlotKey={pinnedSlotKey}
+                onHoverSlot={setHoveredSlotKey}
+                onPinSlot={(slotKey) => {
+                  setPinnedSlotKey((prev) => (prev === slotKey ? null : slotKey));
+                }}
+                onApplyDraftChange={handleApplyDraftChange}
+              />
             </div>
-            <span>More free</span>
-            {totalActivePeople > 0 && (
-              <span className="ml-1 text-slate-400">
-                · {totalActivePeople} {totalActivePeople === 1 ? 'person' : 'people'} responded
-              </span>
-            )}
+
+            {/* Minimal Purple Heatmap Legend & Sync Status */}
+            <footer className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <div className="flex items-center gap-2">
+                <span>Less</span>
+                <div className="flex items-center gap-1" aria-hidden="true">
+                  <span className="h-3 w-3 rounded-sm border border-slate-200 bg-white" />
+                  <span className="h-3 w-3 rounded-sm bg-violet-50 ring-1 ring-inset ring-violet-200/70" />
+                  <span className="h-3 w-3 rounded-sm bg-violet-100" />
+                  <span className="h-3 w-3 rounded-sm bg-violet-200" />
+                  <span className="h-3 w-3 rounded-sm bg-violet-300" />
+                </div>
+                <span>More free</span>
+              </div>
+
+              {!isSupabaseConfigured && (
+                <span className="rounded-full bg-violet-50 px-2.5 py-0.5 text-[11px] font-medium text-violet-700">
+                  Local mode · Add Supabase keys in .env to sync
+                </span>
+              )}
+            </footer>
           </div>
 
-          {!isSupabaseConfigured && (
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
-              Local mode · Add Supabase keys in .env to sync
-            </span>
-          )}
-        </footer>
+          <RightSidebar
+            mode={mode}
+            eventTitle={activeEvent?.title ?? 'this event'}
+            inspectedInfo={inspectedInfo}
+            friendsThisWeek={friendsThisWeek}
+            currentParticipant={currentParticipant}
+            draftCount={draftSlots.size}
+            isSaving={isSaving}
+            onUnpinSlot={() => setPinnedSlotKey(null)}
+            onSwitchParticipant={() => {
+              setNameModalError(null);
+              setIsNameModalOpen(true);
+            }}
+            onClearWeek={() => setDraftSlots(new Set())}
+          />
+        </div>
       </main>
 
-      {/* Anchored Slot Inspector (View Mode: hover on desktop, tap on mobile) */}
+      {/* Mobile / Tablet Bottom Inspector Card (hidden on desktop where RightSidebar shows details) */}
       {mode === 'view' && inspectedInfo && (
-        <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 sm:pb-5">
+        <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 lg:hidden">
           <div className="pointer-events-auto flex w-full max-w-lg items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-lg shadow-slate-900/10 backdrop-blur-md">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -472,25 +605,32 @@ export function App() {
                   {inspectedInfo.day.dayShort}, {inspectedInfo.day.monthShort}{' '}
                   {inspectedInfo.day.dayNum}
                 </span>
-                <span className="text-xs font-medium tabular-nums text-slate-500">
+                <span className="text-xs font-medium tabular-nums text-violet-700">
                   {formatHourRange(inspectedInfo.hour)}
                 </span>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {inspectedInfo.people.length === 0 ? (
                   <span className="text-xs text-slate-400">No one free yet</span>
                 ) : (
                   <>
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-violet-700">
                       <Users className="h-3.5 w-3.5" />
                       {inspectedInfo.people.length} free:
                     </span>
                     {inspectedInfo.people.map((person) => (
                       <span
                         key={person.id}
-                        className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-900 ring-1 ring-emerald-200/70"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 py-0.5 pl-1 pr-2.5 text-xs font-medium text-violet-950 ring-1 ring-violet-200/70"
                       >
-                        {person.name}
+                        <span
+                          className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-semibold ${
+                            getAvatarTone(person.id).badgeClass
+                          }`}
+                        >
+                          {getInitial(person.name)}
+                        </span>
+                        <span>{person.name}</span>
                       </span>
                     ))}
                   </>
